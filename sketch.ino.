@@ -1,0 +1,98 @@
+#include <WiFi.h>
+#include "DHT.h"
+
+// --- Configuración de pines ---
+#define SOIL_PIN 34       // Pin analógico ADC1 para humedad del suelo (0 - 4095)
+#define DHT_PIN 4         // Pin digital para sensor DHT22
+#define RELAY_PIN 26      // Pin digital para activar relé de riego de prueba
+#define DHT_TYPE DHT22
+
+DHT dht(DHT_PIN, DHT_TYPE);
+
+// --- Umbrales y tiempos de prueba ---
+const int HUMEDAD_MINIMA_PORC = 35;             // Alerta y activación si la humedad baja de 35%
+const unsigned long INTERVALO_LECTURA = 5000;   // Lectura cada 5 segundos (5000 ms)
+const unsigned long DURACION_RIEGO_MS = 4000;   // Tiempo máximo de prueba del relé (4000 ms)
+
+unsigned long ultimaLectura = 0;
+bool riegoActivo = false;
+unsigned long inicioRiego = 0;
+
+// --- Credenciales Wi-Fi opcionales para pruebas con red ---
+const char* ssid = "TU_WIFI_SSID";
+const char* password = "TU_WIFI_PASSWORD";
+
+int leerHumedadSueloPorcentaje() {
+  int raw = analogRead(SOIL_PIN);
+  // Valores de referencia ADC del ESP32 (ajustables según calibración):
+  // raw cercano a 4095 = seco (0%), raw cercano a 1200 = húmedo (100%)
+  int porcentaje = map(raw, 4095, 1200, 0, 100);
+  return constrain(porcentaje, 0, 100);
+}
+
+void conectarWiFiSiAplica() {
+  if (String(ssid) == "TU_WIFI_SSID" || WiFi.status() == WL_CONNECTED) return;
+  WiFi.begin(ssid, password);
+  int intentos = 0;
+  while (WiFi.status() != WL_CONNECTED && intentos < 10) {
+    delay(500);
+    intentos++;
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(RELAY_PIN, OUTPUT);
+  digitalWrite(RELAY_PIN, LOW); // Inicia apagado por seguridad
+
+  dht.begin();
+  conectarWiFiSiAplica();
+
+  Serial.println("=== Sistema IoT Riego - Prototipo TRL5 Iniciado ===");
+}
+
+void loop() {
+  unsigned long ahora = millis();
+
+  // Apagado automático por límite de tiempo de prueba
+  if (riegoActivo && (ahora - inicioRiego >= DURACION_RIEGO_MS)) {
+    digitalWrite(RELAY_PIN, LOW);
+    riegoActivo = false;
+    Serial.println("[CONTROL] Riego de prueba detenido automáticamente por límite de tiempo.");
+  }
+
+  // Lectura periódica de sensores
+  if (ahora - ultimaLectura >= INTERVALO_LECTURA) {
+    ultimaLectura = ahora;
+
+    int humedadSuelo = leerHumedadSueloPorcentaje();
+    float humAmb = dht.readHumidity();
+    float tempAmb = dht.readTemperature();
+
+    if (isnan(humAmb) || isnan(tempAmb)) {
+      humAmb = 40.0;
+      tempAmb = 24.0;
+    }
+
+    String estadoWiFi = (WiFi.status() == WL_CONNECTED) ? "CONECTADO" : "MODO_LOCAL_SIM";
+
+    Serial.printf("Humedad Suelo: %d%% | Temp Amb: %.1f C | Hum Amb: %.1f%% | Red: %s\n",
+                  humedadSuelo, tempAmb, humAmb, estadoWiFi.c_str());
+
+    if (humedadSuelo < HUMEDAD_MINIMA_PORC) {
+      Serial.println("[ALERTA] Humedad del suelo por debajo del umbral configurado.");
+      if (!riegoActivo) {
+        digitalWrite(RELAY_PIN, HIGH);
+        riegoActivo = true;
+        inicioRiego = ahora;
+        Serial.println("[CONTROL] Relé ACTIVADO para riego de prueba.");
+      }
+    } else {
+      if (riegoActivo) {
+        digitalWrite(RELAY_PIN, LOW);
+        riegoActivo = false;
+        Serial.println("[CONTROL] Humedad adecuada. Relé DESACTIVADO.");
+      }
+    }
+  }
+}
